@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Escolar\Ai\Support;
 
 use Escolar\Ai\Exceptions\NoLlmConfiguredException;
+use Escolar\TenantMigrations\Ai\SchoolAiFeatures;
 
 /**
  * Fase 9 (governança de IA) — gateway único de resolução de LLM por escola.
@@ -20,6 +21,14 @@ use Escolar\Ai\Exceptions\NoLlmConfiguredException;
  * para o provider do agente), {@see forAgent()} lança
  * {@see NoLlmConfiguredException}. {@see isAvailable()} faz a mesma checagem
  * sem lançar — usado para a flag `ai_available` na UI.
+ *
+ * F2 da Resolução CNE/CP 1/2026: a escola escolhe qual IA usa (`schools.ai_provider_mode`,
+ * lido pela regra única {@see SchoolAiFeatures} do escolar-tenant-migrations):
+ * - `none`     → nenhuma chamada (lança {@see NoLlmConfiguredException});
+ * - `platform` → só a IA da plataforma (config global), ignorando o cadastro da escola;
+ * - `own`      → só a IA cadastrada pela escola, com a chave dela; nunca cai na da plataforma.
+ * Sem escola (`schoolId` null) continua a IA da plataforma: é chamada da própria plataforma,
+ * e as funções de escola já são barradas antes pela regra de função ligada.
  */
 final readonly class ResolveSchoolLlm
 {
@@ -36,7 +45,22 @@ final readonly class ResolveSchoolLlm
      */
     public function forAgent(?int $schoolId, string $agentKey): array
     {
-        $resolved = $this->resolve($schoolId, $agentKey);
+        $mode = $this->modeOf($schoolId);
+
+        if ($mode === 'none') {
+            throw new NoLlmConfiguredException($schoolId, $agentKey, NoLlmConfiguredException::MESSAGE_SCHOOL_WITHOUT_AI);
+        }
+
+        if ($mode === 'own') {
+            $own = $this->ownFor((int) $schoolId);
+            if ($own === null) {
+                throw new NoLlmConfiguredException($schoolId, $agentKey, NoLlmConfiguredException::MESSAGE_OWN_AI_MISSING);
+            }
+
+            return $own;
+        }
+
+        $resolved = $this->platformFor($agentKey);
 
         if (! $this->hasUsableCredentials($resolved)) {
             throw new NoLlmConfiguredException($schoolId, $agentKey);
@@ -50,7 +74,11 @@ final readonly class ResolveSchoolLlm
      */
     public function isAvailable(?int $schoolId, string $agentKey): bool
     {
-        return $this->hasUsableCredentials($this->resolve($schoolId, $agentKey));
+        return match ($this->modeOf($schoolId)) {
+            'none' => false,
+            'own' => $this->ownFor((int) $schoolId) !== null,
+            default => $this->hasUsableCredentials($this->platformFor($agentKey)),
+        };
     }
 
     /**
@@ -70,8 +98,12 @@ final readonly class ResolveSchoolLlm
      */
     public function isAnyAvailable(?int $schoolId): bool
     {
-        if ($schoolId !== null && $this->resolver->providerPayload($schoolId) !== null) {
-            return true;
+        $mode = $this->modeOf($schoolId);
+        if ($mode === 'none') {
+            return false;
+        }
+        if ($mode === 'own') {
+            return $this->resolver->ownRunnerOptions((int) $schoolId) !== null;
         }
 
         $defaultProvider = (string) config('ai.default', 'openai');
@@ -81,9 +113,40 @@ final readonly class ResolveSchoolLlm
     }
 
     /**
+     * Modo da escola: `none` | `platform` | `own`; `null` = sem escola (chamada da plataforma).
+     * Sem o escolar-tenant-migrations carregado não há como saber: `none` (lado seguro).
+     */
+    private function modeOf(?int $schoolId): ?string
+    {
+        if ($schoolId === null || $schoolId <= 0) {
+            return null;
+        }
+
+        if (! class_exists(SchoolAiFeatures::class)) {
+            return 'none';
+        }
+
+        return (new SchoolAiFeatures)->providerMode($schoolId)->value;
+    }
+
+    /**
+     * IA própria da escola, já com o modelo; `null` se não há uma utilizável.
+     *
+     * @return array{provider: string, model: string, credential_override: ?array{key?: string, url?: string}}|null
+     */
+    private function ownFor(int $schoolId): ?array
+    {
+        $own = $this->resolver->ownRunnerOptions($schoolId);
+
+        return $own !== null && trim($own['model']) !== '' ? $own : null;
+    }
+
+    /**
+     * IA da plataforma para a ação (defaults do agente em `ai_calls` + config global).
+     *
      * @return array{provider: string, model: string, credential_override: ?array{key?: string, url?: string}}
      */
-    private function resolve(?int $schoolId, string $agentKey): array
+    private function platformFor(string $agentKey): array
     {
         $defaultProvider = (string) config(
             "ai_calls.agents.{$agentKey}.provider",
@@ -91,7 +154,7 @@ final readonly class ResolveSchoolLlm
         );
         $defaultModel = (string) config("ai_calls.agents.{$agentKey}.model", '');
 
-        return $this->resolver->resolveForAgent($schoolId, $defaultProvider, $defaultModel);
+        return $this->resolver->resolveForAgent(null, $defaultProvider, $defaultModel);
     }
 
     /**

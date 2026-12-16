@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Escolar\Ai\Support;
 
+use Escolar\Ai\Casts\EncryptedCredentialCast;
 use Escolar\Ai\Models\SchoolLlmSetting;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Support\Facades\Log;
@@ -15,7 +16,7 @@ use Illuminate\Support\Facades\Schema;
  * Único lugar para provider/model/chave/URL e limite diário USD, consumido
  * pelas actions de IA de todos os apps via {@see ResolveSchoolLlm}.
  *
- * Cross-app: `api_key` usa {@see \Escolar\Ai\Casts\EncryptedCredentialCast}
+ * Cross-app: `api_key` usa {@see EncryptedCredentialCast}
  * (`LLM_CREDENTIALS_KEY`, igual em todos os apps — não é a `APP_KEY` de cada
  * um). Sem essa env configurada (ou com valor divergente do que gravou a
  * linha), a chave é tratada como ausente (warning no log) e o runner cai nas
@@ -127,6 +128,29 @@ final class SchoolLlmConfigResolver
         $payload = $this->payloadFromRow($row);
 
         return $payload === null ? null : $this->buildRunnerOptions($payload);
+    }
+
+    /**
+     * F2 da Resolução CNE/CP 1/2026 — só a IA própria da escola (modo `own`), sem cair na
+     * da plataforma. `null` = a escola não tem IA própria cadastrada e ativa, ou ela não tem
+     * chave própria (sem ela a chamada iria com a credencial da plataforma).
+     *
+     * @return array{provider: string, model: string, credential_override: array{key?: string, url?: string}}|null
+     */
+    public function ownRunnerOptions(int $schoolId): ?array
+    {
+        $payload = $this->providerPayload($schoolId);
+        if ($payload === null) {
+            return null;
+        }
+
+        $options = $this->buildRunnerOptions($payload);
+        $override = $options['credential_override'];
+        if ($override === null || trim((string) ($override['key'] ?? '')) === '') {
+            return null;
+        }
+
+        return $options;
     }
 
     /**
