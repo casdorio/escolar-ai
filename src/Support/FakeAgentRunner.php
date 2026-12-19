@@ -14,7 +14,7 @@ use RuntimeException;
  *
  * Uso típico:
  *  ```
- *  $runner = (new FakeAgentRunner)->program(PreEnrollmentAgent::class, [...]);
+ *  $runner = (new FakeAgentRunner)->program(EssayGradingAgent::class, [...]);
  *  $this->app->instance(AiAgentRunner::class, $runner);
  *  ```
  */

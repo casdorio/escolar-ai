@@ -18,10 +18,15 @@ return [
     'cost_guard' => [
         'enabled' => (bool) env('AI_COST_GUARD_ENABLED', true),
         'default_daily_limit_usd' => (float) env('AI_COST_GUARD_DAILY_LIMIT_USD', 5.0),
+        // Teto mensal por escola (CostGuard). Padrão = 30 × o diário antigo.
+        'default_monthly_limit_usd' => (float) env('AI_COST_GUARD_MONTHLY_LIMIT_USD', 150.0),
+        // Quanto cada chamada em andamento "ocupa" do teto até terminar.
+        'inflight_reserve_usd' => (float) env('AI_COST_GUARD_INFLIGHT_RESERVE_USD', 0.05),
     ],
 
     'tenants' => [
-        // <tenant_id> => ['daily_limit_usd' => 50.0],
+        // <tenant_id> => ['daily_limit_usd' => 50.0, 'monthly_limit_usd' => 300.0,
+        //     'schools' => [<school_id> => ['monthly_limit_usd' => 100.0]]],
     ],
 
     'agents' => [
