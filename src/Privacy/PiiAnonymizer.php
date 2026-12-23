@@ -51,7 +51,7 @@ class PiiAnonymizer
         // RG formatado com dígito verificador (12.345.678-9 / -X) ou depois do rótulo.
         ['/\b\d{1,2}\.\d{3}\.\d{3}\-[\dXx]\b/', 'RG'],
         ['/\bRG\s*(?:n[º°o]\.?\s*)?[:\-]?\s*(?<v>(?:[A-Z]{2}[\-\s]?)?\d[\d.\-]{3,12}[\dXx])/iu', 'RG'],
-        ['/\d{5}\-\d{3}/', 'CEP'],
+        ['/(?<!\d)\d{2}\.?\d{3}\-\d{3}(?!\d)/', 'CEP'],
         // Telefone com DDD/+55 e separador traço OU espaço ("(11) 98765 4321", "11 9 8765 4321").
         ['/(?:\+?55\s?)?\(?\b\d{2}\)?[\s\-]?(?:9\s?)?\d{4}[\s\-]\d{4}\b/', 'TEL'],
         ['/\(?\d{2}\)?\s?9?\d{4}\-\d{4}/', 'TEL'],

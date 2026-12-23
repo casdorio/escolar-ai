@@ -7,25 +7,29 @@ namespace Escolar\Ai\Support;
 use Escolar\Ai\Contracts\AiAgentRunner;
 use Escolar\Ai\Contracts\AiAgentRunResult;
 use Illuminate\JsonSchema\JsonSchemaTypeFactory;
-use Illuminate\Support\Facades\Config;
 use Laravel\Ai\Ai;
+use Laravel\Ai\Contracts\Agent;
 use Laravel\Ai\Contracts\HasStructuredOutput;
+use Laravel\Ai\Contracts\Providers\TextProvider;
 use Laravel\Ai\Enums\Lab;
+use Laravel\Ai\Prompts\AgentPrompt;
+use Laravel\Ai\Responses\AgentResponse;
 use Laravel\Ai\Responses\StructuredAgentResponse;
 use RuntimeException;
 
 /**
- * Implementação real do runner: invoca o SDK `laravel/ai` v0.6.
+ * Implementação real do runner sobre o SDK `laravel/ai`. Funciona na 0.11 (PROFESSOR) e na
+ * 1.x (APP).
  *
- * Estratégia: instanciamos o agente via container, lemos `$agent::make()`
- * (helper do trait `Promptable`), e chamamos `prompt()` com overrides
- * opcionais de provider/model.
+ * A chave da escola nunca entra em `config()` nem no `AiManager`: o provedor é montado a cada
+ * chamada pela {@see SchoolAiProviderFactory} e descartado no fim.
  *
- * Mantemos todo o acoplamento ao SDK aqui dentro — qualquer ação de
- * negócio do módulo conhece apenas {@see AiAgentRunner}.
+ * Todo o acoplamento ao SDK fica aqui — as ações de negócio só conhecem {@see AiAgentRunner}.
  */
 class LaravelAiAgentRunner implements AiAgentRunner
 {
+    public function __construct(private readonly SchoolAiProviderFactory $providers) {}
+
     public function run(string $agentClass, string $prompt, array $options = []): AiAgentRunResult
     {
         if (! class_exists($agentClass)) {
@@ -36,115 +40,39 @@ class LaravelAiAgentRunner implements AiAgentRunner
             return $this->runMiniMaxNativeChatCompletionV2($agentClass, $prompt, $options);
         }
 
-        /** @var array{key?: string, url?: string}|null $credentialOverride */
-        $credentialOverride = $options['credential_override'] ?? null;
-        $providerConfigKey = $this->resolveProviderConfigKey($options['provider'] ?? null);
-
-        if (
-            is_array($credentialOverride)
-            && $providerConfigKey !== null
-            && $this->credentialOverrideAffectsConfig($credentialOverride)
-        ) {
-            return $this->runWithProviderCredentialOverride(
-                $agentClass,
-                $prompt,
-                $options,
-                $providerConfigKey,
-                $credentialOverride,
-            );
-        }
-
         return $this->runAgentPrompt($agentClass, $prompt, $options);
-    }
-
-    /**
-     * @param  array{key?: string, url?: string}  $credentialOverride
-     */
-    private function runWithProviderCredentialOverride(
-        string $agentClass,
-        string $prompt,
-        array $options,
-        string $providerConfigKey,
-        array $credentialOverride,
-    ): AiAgentRunResult {
-        $configKey = "ai.providers.{$providerConfigKey}";
-        $before = Config::get($configKey);
-        if (! is_array($before)) {
-            throw new \RuntimeException("Configuração inexistente para o provider de IA [{$providerConfigKey}].");
-        }
-
-        $merged = $before;
-        if (isset($credentialOverride['key']) && is_string($credentialOverride['key']) && $credentialOverride['key'] !== '') {
-            $merged['key'] = $credentialOverride['key'];
-        }
-        if (isset($credentialOverride['url']) && is_string($credentialOverride['url']) && $credentialOverride['url'] !== '') {
-            $merged['url'] = $credentialOverride['url'];
-        }
-
-        if (($merged['driver'] ?? null) === 'openai') {
-            $merged['url'] = OpenAiProviderConfig::ensureValidBaseUrl($merged['url'] ?? null);
-        }
-
-        if (($merged['driver'] ?? null) === 'groq' && isset($merged['url']) && is_string($merged['url'])) {
-            $merged['url'] = rtrim($merged['url'], '/');
-        }
-
-        Config::set($configKey, $merged);
-        Ai::forgetInstance($providerConfigKey);
-
-        try {
-            return $this->runAgentPrompt($agentClass, $prompt, $options);
-        } finally {
-            Config::set($configKey, $before);
-            Ai::forgetInstance($providerConfigKey);
-        }
-    }
-
-    /**
-     * @param  array{key?: string, url?: string}  $credentialOverride
-     */
-    private function credentialOverrideAffectsConfig(array $credentialOverride): bool
-    {
-        if (isset($credentialOverride['key']) && is_string($credentialOverride['key']) && $credentialOverride['key'] !== '') {
-            return true;
-        }
-
-        return isset($credentialOverride['url']) && is_string($credentialOverride['url']) && $credentialOverride['url'] !== '';
-    }
-
-    private function resolveProviderConfigKey(mixed $provider): ?string
-    {
-        if ($provider instanceof Lab) {
-            return $provider->value;
-        }
-
-        if (is_string($provider) && $provider !== '') {
-            return Lab::tryFrom($provider)?->value ?? $provider;
-        }
-
-        return null;
     }
 
     private function runAgentPrompt(string $agentClass, string $prompt, array $options): AiAgentRunResult
     {
-        $this->ensureGlobalOpenAiBaseUrlIfNeeded($options);
-
         $agent = $agentClass::make();
 
-        $providerOverride = $this->resolveProvider($options['provider'] ?? null);
-        $modelOverride = $options['model'] ?? null;
+        $provider = $options['provider'] ?? null;
+        $provider = $provider instanceof Lab ? $provider->value : $provider;
+        $model = isset($options['model']) && $options['model'] !== '' ? (string) $options['model'] : null;
         $timeout = isset($options['timeout']) ? (int) $options['timeout'] : null;
         $attachments = (array) ($options['attachments'] ?? []);
 
         $started = hrtime(true);
 
-        $response = $agent->prompt(
-            prompt: $prompt,
-            attachments: $attachments,
-            provider: $providerOverride,
-            model: $modelOverride,
-            timeout: $timeout,
-        );
+        // Com provider definido, ele é montado na hora com a chave da escola e usado direto.
+        // Sem provider (ou com lista para failover), quem escolhe é o SDK, só com a config da plataforma.
+        $response = is_string($provider) && $provider !== ''
+            ? $this->promptWith(
+                $agent,
+                $this->providers->forAgent($provider, $options['credential_override'] ?? null),
+                $prompt,
+                $attachments,
+                $model,
+                $timeout,
+            )
+            : $agent->prompt(
+                prompt: $prompt,
+                attachments: $attachments,
+                provider: is_array($provider) ? $provider : null,
+                model: $model,
+                timeout: $timeout,
+            );
 
         $latencyMs = (int) ((hrtime(true) - $started) / 1_000_000);
 
@@ -155,8 +83,9 @@ class LaravelAiAgentRunner implements AiAgentRunner
         return new AiAgentRunResult(
             provider: $response->meta->provider ?? 'unknown',
             model: $response->meta->model ?? 'unknown',
-            tokensInput: $response->usage->promptTokens,
-            tokensOutput: $response->usage->completionTokens,
+            // laravel/ai 1.x: inputTokens/outputTokens; 0.x (PROFESSOR): promptTokens/completionTokens.
+            tokensInput: $response->usage->inputTokens ?? $response->usage->promptTokens ?? 0,
+            tokensOutput: $response->usage->outputTokens ?? $response->usage->completionTokens ?? 0,
             latencyMs: $latencyMs,
             structured: $structured,
             rawText: $response->text,
@@ -166,43 +95,35 @@ class LaravelAiAgentRunner implements AiAgentRunner
         );
     }
 
-    private function resolveProvider(mixed $value): Lab|array|string|null
-    {
-        if ($value === null || $value instanceof Lab || is_array($value)) {
-            return $value;
-        }
-
-        if (is_string($value)) {
-            return Lab::tryFrom($value) ?? $value;
-        }
-
-        return null;
-    }
-
     /**
-     * Corrige `ai.providers.openai.url` quando vazio ou sem `/v1` (ex.: OPENAI_URL vazio no .env).
+     * O mesmo que `$agent->prompt()` faz com um provider só, mas com a instância pronta em
+     * vez do nome (o SDK só aceita nome, e resolver por nome guarda a chave no `AiManager`).
+     *
+     * @param  array<int, mixed>  $attachments
      */
-    private function ensureGlobalOpenAiBaseUrlIfNeeded(array $options): void
-    {
-        $key = $this->resolveProviderConfigKey($options['provider'] ?? null);
-        if ($key !== 'openai') {
-            return;
+    private function promptWith(
+        Agent $agent,
+        TextProvider $provider,
+        string $prompt,
+        array $attachments,
+        ?string $model,
+        ?int $timeout,
+    ): AgentResponse {
+        if (Ai::hasFakeGatewayFor($agent)) {
+            $provider = $provider->useTextGateway(Ai::fakeGatewayFor($agent));
         }
 
-        $configKey = 'ai.providers.openai';
-        $cfg = Config::get($configKey);
-        if (! is_array($cfg) || ($cfg['driver'] ?? null) !== 'openai') {
-            return;
-        }
+        // Regras de modelo e tempo do próprio agente (método ou atributo) são protegidas no trait `Promptable`.
+        [$model, $timeout] = (function () use ($provider, $model, $timeout): array {
+            return [
+                $model
+                    ?? array_values($this->getProvidersAndModels($provider->name(), null))[0]
+                    ?? $this->getDefaultModelFor($provider),
+                $this->getTimeout($timeout),
+            ];
+        })->call($agent);
 
-        $normalized = OpenAiProviderConfig::ensureValidBaseUrl($cfg['url'] ?? null);
-        if (($cfg['url'] ?? null) === $normalized) {
-            return;
-        }
-
-        $cfg['url'] = $normalized;
-        Config::set($configKey, $cfg);
-        Ai::forgetInstance('openai');
+        return $provider->prompt(new AgentPrompt($agent, $prompt, $attachments, $provider, $model, $timeout));
     }
 
     /**

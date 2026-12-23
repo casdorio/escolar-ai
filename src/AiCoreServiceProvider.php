@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Escolar\Ai;
 
 use Escolar\Ai\Contracts\AiAgentRunner;
+use Escolar\Ai\Conversation\ConversationRunner;
+use Escolar\Ai\Conversation\LaravelAiConversationRunner;
 use Escolar\Ai\Privacy\AnonymizingAgentRunner;
 use Escolar\Ai\Privacy\PiiAnonymizer;
 use Escolar\Ai\Support\AiCallRecorder;
@@ -12,6 +14,8 @@ use Escolar\Ai\Support\LaravelAiAgentRunner;
 use Escolar\Ai\Support\OpenAiProviderConfig;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\ServiceProvider;
+use Laravel\Ai\Ai;
+use Laravel\Ai\PendingStep;
 use RuntimeException;
 
 /**
@@ -36,7 +40,7 @@ class AiCoreServiceProvider extends ServiceProvider
         $this->app->singleton(AiCallRecorder::class);
 
         $this->app->bind(AiAgentRunner::class, function ($app): AiAgentRunner {
-            if (! class_exists(\Laravel\Ai\Ai::class)) {
+            if (! class_exists(Ai::class)) {
                 throw new RuntimeException(
                     'O runner real de IA exige o pacote laravel/ai (composer require laravel/ai). '
                     .'Em testes, injete Escolar\\Ai\\Support\\FakeAgentRunner via $app->instance().',
@@ -47,6 +51,15 @@ class AiCoreServiceProvider extends ServiceProvider
                 $app->make(LaravelAiAgentRunner::class),
                 $app->make(PiiAnonymizer::class),
             );
+        });
+
+        // Conversa com ferramentas (chat do dono). Quem chama já manda tudo em código: aqui não há anonimizador.
+        $this->app->bind(ConversationRunner::class, function ($app): ConversationRunner {
+            if (! class_exists(PendingStep::class)) {
+                throw new RuntimeException('A conversa com ferramentas exige laravel/ai 1.7 ou mais novo neste app.');
+            }
+
+            return $app->make(LaravelAiConversationRunner::class);
         });
     }
 

@@ -8,8 +8,11 @@
         "illuminate/support": "^12.0|^13.0",
         "illuminate/database": "^12.0|^13.0"
     },
+    "conflict": {
+        "laravel/ai": "<0.11.2"
+    },
     "suggest": {
-        "laravel/ai": "Necessário para o runner real (LaravelAiAgentRunner). Sem ele, use FakeAgentRunner em testes ou instale para chamadas reais.",
+        "laravel/ai": "Runner real: LaravelAiAgentRunner aceita ^0.11.2 ou ^1.7; a conversa com ferramentas (Conversation\\LaravelAiConversationRunner) exige ^1.7. Sem ele, use FakeAgentRunner em testes.",
         "escolar/tenant-migrations": "Regra de IA por escola (F2 da Resolução CNE/CP 1/2026): sem ele toda escola fica sem IA."
     },
     "autoload": {
